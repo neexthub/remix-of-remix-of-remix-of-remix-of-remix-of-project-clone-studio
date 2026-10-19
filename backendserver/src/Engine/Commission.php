@@ -244,7 +244,7 @@ final class Commission
     {
         if ($activationId !== null) {
             $code ??= "$pool-A$activationId-" . bin2hex(random_bytes(4));
-            if (DB::run('INSERT IGNORE INTO lo_pool_movements (movement_code, activation_id, pool, amount) VALUES (?,?,?,?)', [$code, $activationId, $pool, $amount])->rowCount() === 0) return;
+            if (DB::run('INSERT IGNORE INTO lo_pool_movements (movement_code, activation_id, pool, amount) VALUES (?,?,?,?)', [$code, $activationId, $pool, $amount]) === 0) return;
         }
         DB::run('INSERT INTO lo_pools (pool, balance) VALUES (?, ?) ON DUPLICATE KEY UPDATE balance = balance + VALUES(balance)', [$pool, $amount]);
     }

@@ -95,7 +95,14 @@ $router->post('/api/admin/settings', function ($p) {
     Auth::admin();
     $b = Http::body();
     foreach (['matching_paused', 'daily_matching_cap', 'withdraw_min', 'withdraw_charge_pct'] as $k) {
-        if (isset($b[$k])) DB::run('INSERT INTO lo_settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)', [$k, (string) $b[$k]]);
+        if (!isset($b[$k])) continue;
+        // Plan rule: daily matching cap can be lowered but never raised above ৳5,000.
+        if ($k === 'daily_matching_cap') {
+            $v = (float) $b[$k];
+            if (!is_finite($v) || $v < 0 || $v > \LifeOS\Engine\Plan::DAILY_MATCHING_CAP) throw new HttpError('daily_matching_cap must be between 0 and 5000', 422);
+        }
+        if ($k === 'matching_paused' && !in_array((string) $b[$k], ['0', '1'], true)) throw new HttpError('matching_paused must be 0 or 1', 422);
+        DB::run('INSERT INTO lo_settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)', [$k, (string) $b[$k]]);
     }
     Http::ok();
 });
@@ -114,4 +121,23 @@ $router->post('/api/admin/adjustments', function () {
         ['ADJ-' . strtoupper(bin2hex(random_bytes(8))), (int) $b['user_id'], 'ADJUSTMENT', (float) $b['amount'], $b['note'] ?? 'Admin adjustment']
     );
     Http::ok();
+});
+
+// Daily statement closing: once per member per past day; a closed statement is never recalculated.
+$router->post('/api/admin/statements/close', function () {
+    Auth::admin();
+    $b = Http::body();
+    $date = (string) ($b['date'] ?? date('Y-m-d', strtotime('-1 day')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || $date >= date('Y-m-d')) throw new HttpError('Only a finished past day can be closed', 422);
+    $closed = DB::tx(function () use ($date) {
+        $rows = DB::all("SELECT beneficiary_id AS uid, COALESCE(SUM(CASE WHEN payout_status = 'PAID' THEN actual_payout ELSE 0 END),0) AS paid, COUNT(*) AS n
+                         FROM lo_matching_events WHERE DATE(created_at) = ? GROUP BY beneficiary_id", [$date]);
+        $n = 0;
+        foreach ($rows as $r) {
+            $n += DB::run('INSERT IGNORE INTO lo_statements (statement_code, user_id, statement_date, matching_paid, event_count) VALUES (?,?,?,?,?)',
+                ['ST-' . str_replace('-', '', $date) . '-' . $r['uid'], (int) $r['uid'], $date, $r['paid'], (int) $r['n']]);
+        }
+        return $n;
+    });
+    Http::ok(['date' => $date, 'statements_closed' => $closed]);
 });
