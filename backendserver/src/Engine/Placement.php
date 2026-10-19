@@ -42,11 +42,11 @@ final class Placement
 
         $parent = DB::one('SELECT left_child_id, right_child_id FROM lo_tree WHERE user_id = ? FOR UPDATE', [$parentId]);
         if ($parent['left_child_id'] === null) {
-            // Arguments are (user, parent): the child points at its parent.
-            DB::run('UPDATE lo_tree SET left_child_id = ? WHERE user_id = ?', [$parentId, $userId]);
+            // The parent's child pointer stores the CHILD's id.
+            DB::run('UPDATE lo_tree SET left_child_id = ? WHERE user_id = ?', [$userId, $parentId]);
             $side = 'L';
         } elseif ($parent['right_child_id'] === null) {
-            DB::run('UPDATE lo_tree SET right_child_id = ? WHERE user_id = ?', [$parentId, $userId]);
+            DB::run('UPDATE lo_tree SET right_child_id = ? WHERE user_id = ?', [$userId, $parentId]);
             $side = 'R';
         } else {
             throw new HttpError('Placement race detected, retry', 409);
