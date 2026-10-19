@@ -54,12 +54,15 @@ final class Placement
         DB::run('UPDATE lo_tree SET placement_parent_id = ?, placement_side = ? WHERE user_id = ?', [$parentId, $side, $userId]);
     }
 
-    /** Breadth-first search for the first node with a free slot, starting at $startId. */
-    private static function findSlot(?int $startId): ?int
+    /**
+     * Breadth-first search for the first node with a free slot, starting at $startId.
+     * $excludeId is the node being placed — it can never become its own parent.
+     */
+    private static function findSlot(?int $startId, int $excludeId): ?int
     {
         $root = $startId;
-        if ($root === null || !DB::one('SELECT user_id FROM lo_tree WHERE user_id = ?', [$root])) {
-            $row = DB::one('SELECT user_id FROM lo_tree WHERE placement_parent_id IS NULL AND placement_side IS NULL ORDER BY user_id LIMIT 1');
+        if ($root === null || $root === $excludeId || !DB::one('SELECT user_id FROM lo_tree WHERE user_id = ?', [$root])) {
+            $row = DB::one('SELECT user_id FROM lo_tree WHERE placement_parent_id IS NULL AND placement_side IS NULL AND user_id <> ? ORDER BY user_id LIMIT 1', [$excludeId]);
             $root = $row ? (int) $row['user_id'] : null;
             if ($root === null) return null; // empty tree
         }
@@ -69,6 +72,7 @@ final class Placement
             $in = implode(',', array_map('intval', $batch));
             $rows = DB::all("SELECT user_id, left_child_id, right_child_id FROM lo_tree WHERE user_id IN ($in)");
             foreach ($rows as $r) {
+                if ((int) $r['user_id'] === $excludeId) continue; // never self-parent
                 if ($r['left_child_id'] === null || $r['right_child_id'] === null) return (int) $r['user_id'];
                 if ($r['left_child_id'] !== null) $queue[] = (int) $r['left_child_id'];
                 if ($r['right_child_id'] !== null) $queue[] = (int) $r['right_child_id'];
