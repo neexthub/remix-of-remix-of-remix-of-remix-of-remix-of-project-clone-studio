@@ -117,9 +117,9 @@ $router->post('/api/admin/ranks/{id}/reward', function ($p) {
     $reference = trim((string) ($b['reference'] ?? ''));
     if (!is_finite($amount) || $amount <= 0) throw new HttpError('amount must be positive', 422);
     if ($reference === '' || strlen($reference) > 60) throw new HttpError('reference required (max 60 chars)', 422);
-    $rank = DB::one('SELECT r.name FROM lo_user_ranks ur JOIN lo_ranks r ON r.id = ur.rank_id WHERE ur.user_id = ? ORDER BY r.required_matchings DESC LIMIT 1', [$userId]);
+    $rank = DB::one('SELECT r.name FROM lo_user_ranks ur JOIN lo_ranks r ON r.id = ur.rank_id WHERE ur.user_id = ? AND r.required_matchings > 0 ORDER BY r.required_matchings DESC LIMIT 1', [$userId]);
     if (!$rank) throw new HttpError('Member has no achieved rank', 422);
-    Commission::poolSpend('RANK', $amount, 'RR-' . $reference, 'Rank reward (' . $rank['name'] . ') for user ' . $userId);
+    Commission::poolSpend('RANK', $amount, 'RR-U' . $userId . '-' . $reference, 'Rank reward (' . $rank['name'] . ') for user ' . $userId);
     Http::ok(['user_id' => $userId, 'rank' => $rank['name'], 'amount' => $amount, 'reference' => $reference]);
 });
 

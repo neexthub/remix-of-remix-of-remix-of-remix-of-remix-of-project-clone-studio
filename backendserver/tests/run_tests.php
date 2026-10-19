@@ -172,11 +172,22 @@ check('rank reward requires an achieved rank', $r['status'] === 422, (string) $r
 $r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 0, 'reference' => 'GIFT-B0'], $adminToken);
 check('rank reward rejects non-positive amount', $r['status'] === 422, (string) $r['status']);
 $rankPoolBefore = (float) DB::val("SELECT balance FROM lo_pools WHERE pool = 'RANK'");
+$r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 50, 'reference' => 'GIFT-MEMBER'], $adminToken);
+check('Member at 1 matching cannot claim Silver reward before 100 matchings', $r['status'] === 422, (string) $r['status']);
+DB::run('UPDATE lo_tree SET lifetime_matchings = 100 WHERE user_id = ?', [$B['id']]);
+\LifeOS\Engine\Rank::check($B['id']);
+check('Silver qualification requires 100 matchings', (\LifeOS\Engine\Rank::current($B['id'])['name'] ?? '') === 'Silver Executive');
 $r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 50, 'reference' => 'GIFT-B1'], $adminToken);
 $rankPoolAfter = (float) DB::val("SELECT balance FROM lo_pools WHERE pool = 'RANK'");
 check('rank reward deducts from RANK pool', $r['status'] === 200 && abs($rankPoolAfter - ($rankPoolBefore - 50.0)) < 0.01, $r['raw']);
 $r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 50, 'reference' => 'GIFT-B1'], $adminToken);
 check('rank reward reference is idempotent', $r['status'] === 200 && abs(((float) DB::val("SELECT balance FROM lo_pools WHERE pool = 'RANK'")) - $rankPoolAfter) < 0.01, $r['raw']);
+DB::run("UPDATE lo_pools SET balance = 25 WHERE pool = 'RANK'");
+$r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 50, 'reference' => 'GIFT-B1'], $adminToken);
+check('paid reward replay succeeds even with only 25 remaining in pool', $r['status'] === 200 && (float) DB::val("SELECT balance FROM lo_pools WHERE pool = 'RANK'") === 25.0, (string) $r['status']);
+DB::run("UPDATE lo_pools SET balance = ? WHERE pool = 'RANK'", [$rankPoolAfter]);
+$r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 75, 'reference' => 'GIFT-B1'], $adminToken);
+check('same reward reference cannot change 50 into 75', $r['status'] === 409 && (float) DB::val("SELECT balance FROM lo_pools WHERE pool = 'RANK'") === $rankPoolAfter, (string) $r['status']);
 $r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 999999, 'reference' => 'GIFT-B2'], $adminToken);
 check('rank reward cannot overdraw RANK pool', $r['status'] === 422, (string) $r['status']);
 
@@ -205,6 +216,14 @@ $J = registerAndActivate('01700000010', $C['referral_code'], $adminToken);
 $cev = api('GET', '/api/member/matching', null, $C['token'])['json']['data'];
 $cFlush = array_values(array_filter($cev, fn ($e) => $e['payout_status'] === 'FLUSHED'));
 check('C flushed event when cap exhausted', count($cFlush) >= 1, 'got ' . count($cFlush));
+
+// A configured zero cap must remain zero, not fall back to the default 5,000.
+api('POST', '/api/admin/settings', ['daily_matching_cap' => 0], $adminToken);
+$K = registerAndActivate('01700000011', $D['referral_code'], $adminToken);
+$L = registerAndActivate('01700000012', $D['referral_code'], $adminToken);
+$dEvents = DB::all('SELECT actual_payout, payout_status FROM lo_matching_events WHERE beneficiary_id = ?', [$D['id']]);
+check('configured cap 0 flushes a qualifying pair without payout', count($dEvents) > 0 && array_reduce($dEvents, fn ($ok, $e) => $ok && (float) $e['actual_payout'] === 0.0 && $e['payout_status'] === 'FLUSHED', true));
+api('POST', '/api/admin/settings', ['daily_matching_cap' => 5000], $adminToken);
 
 // ---- Withdrawals ----
 $waBefore = api('GET', '/api/member/wallet', null, $tokenA)['json']['data'];
