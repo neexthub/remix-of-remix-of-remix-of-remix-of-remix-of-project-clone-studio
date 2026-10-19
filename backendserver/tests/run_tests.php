@@ -238,6 +238,20 @@ $cntAfter = (int) $pdo->query('SELECT COUNT(*) FROM lo_ledger')->fetchColumn();
 check('re-confirm does not double-pay', $cntAfter === $cntBefore, "before=$cntBefore after=$cntAfter");
 check('re-confirm does not create another matching event', (int) $pdo->query('SELECT COUNT(*) FROM lo_matching_events')->fetchColumn() === $matchingBefore);
 
+// ---- Refund reconciliation: audited reversal, history is never deleted ----
+$jAct = (int) DB::val('SELECT id FROM lo_activations WHERE user_id = ?', [$J['id']]);
+$cWalletBefore = api('GET', '/api/member/wallet', null, $C['token'])['json']['data'];
+$r = api('POST', "/api/admin/activations/$jAct/confirm", ['status' => 'REFUNDED', 'payment_ref' => 'TRX-refund-J'], $adminToken);
+check('refund accepted', $r['status'] === 200, $r['raw']);
+$cashbackSum = (float) DB::val("SELECT COALESCE(SUM(amount),0) FROM lo_ledger WHERE activation_id = ? AND ledger_type = 'CASHBACK'", [$jAct]);
+check('cashback fully reversed inside cashback ledger', abs($cashbackSum) < 0.01, 'got ' . $cashbackSum);
+$adjNeg = (int) DB::val("SELECT COUNT(*) FROM lo_ledger WHERE activation_id = ? AND ledger_type = 'ADJUSTMENT' AND amount < 0", [$jAct]);
+check('commissions reversed as audited adjustment entries', $adjNeg >= 3, 'got ' . $adjNeg);
+$cWalletAfter = api('GET', '/api/member/wallet', null, $C['token'])['json']['data'];
+check('C loses exactly referral 200 + generation 50 on refund', abs(($cWalletBefore['withdrawable'] - $cWalletAfter['withdrawable']) - 250.0) < 0.01, 'got ' . ($cWalletBefore['withdrawable'] - $cWalletAfter['withdrawable']));
+check('no PAID matching events remain after refund', (int) DB::val('SELECT COUNT(*) FROM lo_matching_events WHERE activation_id = ? AND payout_status = "PAID"', [$jAct]) === 0);
+check('refunded member deactivated', (int) DB::val('SELECT is_active FROM lo_tree WHERE user_id = ?', [$J['id']]) === 0);
+
 // ---- Master Worker API ----
 $r = master('GET', '/api/master/ping');
 check('master ping ok', $r['status'] === 200 && ($r['json']['ok'] ?? false), json_encode($r['json']));
