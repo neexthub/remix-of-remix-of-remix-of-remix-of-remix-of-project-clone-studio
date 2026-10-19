@@ -213,7 +213,8 @@ final class Commission
         $today = date('Y-m-d');
         DB::run('INSERT IGNORE INTO lo_daily_caps (user_id, cap_date) VALUES (?, ?)', [$beneficiaryId, $today]);
         $dailyBefore = (float) DB::val('SELECT paid FROM lo_daily_caps WHERE user_id = ? AND cap_date = ? FOR UPDATE', [$beneficiaryId, $today]);
-        $capSetting = (float) (DB::val("SELECT v FROM lo_settings WHERE k = 'daily_matching_cap'") ?: Plan::DAILY_MATCHING_CAP);
+        $storedCap = DB::val("SELECT v FROM lo_settings WHERE k = 'daily_matching_cap'");
+        $capSetting = $storedCap === false || $storedCap === null ? Plan::DAILY_MATCHING_CAP : (float) $storedCap;
 
         // FINAL = MIN(selected bill, event amount, remaining reserve, remaining daily cap); cap can never exceed ৳5,000.
         $payout = Plan::payout($enrollmentBill, $binaryBill, $eventNo, $reserveBefore, $dailyBefore, $capSetting);
@@ -287,6 +288,14 @@ final class Commission
         DB::tx(function () use ($pool, $amount, $movementCode, $note) {
             if ($amount <= 0) throw new HttpError('Amount must be positive', 422);
             $row = DB::one('SELECT balance FROM lo_pools WHERE pool = ? FOR UPDATE', [$pool]);
+            // Check replay under the pool lock before checking today's remaining funds.
+            $existing = DB::one('SELECT pool, amount FROM lo_pool_movements WHERE movement_code = ? FOR UPDATE', [$movementCode]);
+            if ($existing !== null) {
+                if ($existing['pool'] !== $pool || abs((float) $existing['amount'] + $amount) > 0.0000005) {
+                    throw new HttpError('Reward reference already used for a different payment', 409);
+                }
+                return;
+            }
             if (!$row || (float) $row['balance'] < $amount) throw new HttpError('Insufficient ' . $pool . ' pool balance', 422);
             if (DB::run('INSERT IGNORE INTO lo_pool_movements (movement_code, activation_id, pool, amount) VALUES (?, 0, ?, ?)', [$movementCode, $pool, -$amount]) === 0) return; // replay ignored
             DB::run('UPDATE lo_pools SET balance = balance - ? WHERE pool = ?', [$amount, $pool]);

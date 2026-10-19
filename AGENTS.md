@@ -22,6 +22,7 @@
 - Run backend tests with the API up (`php -S 127.0.0.1:8090 -t backendserver backendserver/index.php`) then `php backendserver/tests/run_tests.php` against a fresh lifeos MySQL database loaded from backendserver/database/*.sql.
 - Matching decisions use a row-existence query rather than scalar null checks because PDO fetchColumn returns false for a missing row; both tree bills belong to one beneficiary decision per sale.
 - Every consumed binary/enrollment volume unit records its source sale in lo_volumes and its pair in lo_volume_pairs (decision-keyed); carries must never lose source identity, so audits can trace any payout back to the sale that funded it.
+- Rank reward references are scoped to their beneficiary and validated under the pool lock before balance checks; this keeps replay safe after funds change and prevents changed-amount requests from appearing paid.
 - Member routes use a separate scoped reference shell and client-hydrated PHP bearer session; private account queries run only after the server validates the session, so public pages and SSR contain no member financial data.
 - The member API base uses VITE_LIFEOS_API_URL with an external-host fallback; the optional relative development prefix still uses the Vite proxy.
 - PHP database initialization and signed migration requests share Migrations::apply; legacy dump initialization executes additive structure only to preserve existing accounts and avoid destructive resets.
