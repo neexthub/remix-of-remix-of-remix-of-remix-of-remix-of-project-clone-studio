@@ -150,6 +150,36 @@ check('B lifetime matchings = 1', ($rr['lifetime_matchings'] ?? 0) === 1, 'got '
 $rr = api('GET', '/api/member/rank', null, $tokenA)['json']['data'];
 check('A has no rank row yet (never earned a matching)', ($rr['current'] ?? []) === null || $rr['current'] === null, json_encode($rr['current'] ?? null));
 
+// ---- Volume provenance: consumed pairs trace back to their source sales ----
+$pair = DB::one('SELECT * FROM lo_volume_pairs WHERE beneficiary_id = ? AND tree_type = "BINARY"', [$B['id']]);
+check('binary pair provenance recorded', $pair !== null, 'no lo_volume_pairs row');
+if ($pair) {
+    $v1 = DB::one('SELECT sale_id, status FROM lo_volumes WHERE id = ?', [$pair['first_volume_id']]);
+    $v2 = DB::one('SELECT sale_id, status FROM lo_volumes WHERE id = ?', [$pair['second_volume_id']]);
+    check('pair volumes consumed from two source sales', $v1 && $v2 && $v1['status'] === 'CONSUMED' && $v2['status'] === 'CONSUMED' && (int) $v1['sale_id'] !== (int) $v2['sale_id'], json_encode([$v1, $v2]));
+    check('pair linked to its matching decision', (int) DB::val('SELECT COUNT(*) FROM lo_matching_decisions WHERE decision_key = ?', [$pair['decision_key']]) === 1);
+}
+$epair = DB::one('SELECT * FROM lo_volume_pairs WHERE beneficiary_id = ? AND tree_type = "ENROLLMENT"', [$B['id']]);
+check('enrollment pair provenance recorded', $epair !== null, 'no enrollment pair row');
+$aId = (int) $meA['id'];
+$carry = DB::one('SELECT sale_id, status FROM lo_volumes WHERE beneficiary_id = ? AND tree_type = "BINARY" AND status = "CARRY"', [$aId]);
+$carrySale = (int) DB::val('SELECT id FROM lo_sales WHERE user_id = ?', [$B['id']]);
+check('A unconsumed binary volume keeps its source sale', $carry !== null && (int) $carry['sale_id'] === $carrySale, json_encode($carry));
+
+// ---- Rank reward: audited spend from the RANK pool only ----
+$r = api('POST', "/api/admin/ranks/{$C['id']}/reward", ['amount' => 50, 'reference' => 'GIFT-C'], $adminToken);
+check('rank reward requires an achieved rank', $r['status'] === 422, (string) $r['status']);
+$r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 0, 'reference' => 'GIFT-B0'], $adminToken);
+check('rank reward rejects non-positive amount', $r['status'] === 422, (string) $r['status']);
+$rankPoolBefore = (float) DB::val("SELECT balance FROM lo_pools WHERE pool = 'RANK'");
+$r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 50, 'reference' => 'GIFT-B1'], $adminToken);
+$rankPoolAfter = (float) DB::val("SELECT balance FROM lo_pools WHERE pool = 'RANK'");
+check('rank reward deducts from RANK pool', $r['status'] === 200 && abs($rankPoolAfter - ($rankPoolBefore - 50.0)) < 0.01, $r['raw']);
+$r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 50, 'reference' => 'GIFT-B1'], $adminToken);
+check('rank reward reference is idempotent', $r['status'] === 200 && abs(((float) DB::val("SELECT balance FROM lo_pools WHERE pool = 'RANK'")) - $rankPoolAfter) < 0.01, $r['raw']);
+$r = api('POST', "/api/admin/ranks/{$B['id']}/reward", ['amount' => 999999, 'reference' => 'GIFT-B2'], $adminToken);
+check('rank reward cannot overdraw RANK pool', $r['status'] === 422, (string) $r['status']);
+
 // ---- Enrollment tree ----
 $et = api('GET', '/api/member/tree/enrollment', null, $B['token'])['json']['data'];
 check('B has 2 directs (C, D)', count($et['directs'] ?? []) === 2, 'got ' . count($et['directs'] ?? []));

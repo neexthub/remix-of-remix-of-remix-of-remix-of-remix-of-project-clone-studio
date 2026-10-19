@@ -1,6 +1,6 @@
 # Member panel and external server
 - [x] Restore matching decisions and root placement: fresh-database API suite passes 54/54; local authenticated member page shows matching 150 BDT and remaining balance 270 BDT after later activations and withdrawal. Browser requests forwarded to the real local PHP API; external host remains unverified.
-- [ ] Audit the newly supplied marketing plan and fix financial/account mismatches with regression tests: source-volume provenance, allocation/refund reconciliation, rank-pool reward deductions and inactive contribution controls. Preserve approved rank thresholds; historical-income reversal solely due to inactivity still requires policy approval.
+- [ ] Audit the newly supplied marketing plan and fix financial/account mismatches with regression tests: source-volume provenance, allocation/refund reconciliation, rank-pool reward deductions and inactive contribution controls. Preserve approved rank thresholds; historical-income reversal solely due to inactivity still requires policy approval. [in progress: provenance tables wired into collect/consume + rank-reward endpoint; suite re-run pending]
 - [ ] Production financial release: blocked until historical reconciliation and Finance/Admin approval; do not deploy financial changes automatically.
 - [x] Configure the supplied XAMPP tunnel URL and add missing-database automatic setup; setup and secure path tests pass.
 - [x] Send the approved XAMPP setup update through the signed Master API; all five remote files read back identically, with deployment backups preserved.
