@@ -95,6 +95,9 @@ check('admin login', $r['status'] === 200 && isset($r['json']['data']['token']),
 $adminToken = $r['json']['data']['token'];
 
 $meA = api('GET', '/api/member/me', null, $tokenA)['json']['data'];
+// Root A must be paid-active too: inactive IDs earn nothing under the plan.
+$actA = api('POST', '/api/member/activations', [], $tokenA)['json']['data'];
+api('POST', "/api/admin/activations/{$actA['activation_id']}/confirm", ['status' => 'SUCCESS', 'payment_ref' => 'TRX-ROOT-A'], $adminToken);
 $B = registerAndActivate('01700000002', $meA['referral_code'], $adminToken);
 $C = registerAndActivate('01700000003', $B['referral_code'], $adminToken);
 $D = registerAndActivate('01700000004', $B['referral_code'], $adminToken);

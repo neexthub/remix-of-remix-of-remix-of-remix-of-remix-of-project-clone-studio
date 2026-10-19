@@ -112,7 +112,7 @@ $router->get('/api/member/wallet', function () {
     $pendingWd = (float) DB::val("SELECT COALESCE(SUM(amount),0) FROM lo_withdrawals WHERE user_id = ? AND status = 'PENDING'", [$uid]);
     $cashback = (float) DB::val("SELECT COALESCE(SUM(amount),0) FROM lo_ledger WHERE user_id = ? AND ledger_type = 'CASHBACK' AND status = 'PAID'", [$uid]);
     Http::ok([
-        'withdrawable' => memberWithdrawable($uid),
+        'withdrawable' => \LifeOS\Engine\Wallet::available($uid),
         'pending_withdrawal' => $pendingWd,
         'withdrawn' => $withdrawn,
         'cashback_service_only' => $cashback,
@@ -215,7 +215,7 @@ $router->post('/api/member/withdrawals', function () {
     $id = DB::tx(function () use ($uid, $b, $amount, $chargePct) {
         // Lock the member so two simultaneous requests cannot both spend the same balance.
         DB::one('SELECT id FROM users WHERE id = ? FOR UPDATE', [$uid]);
-        $available = memberWithdrawable($uid);
+        $available = \LifeOS\Engine\Wallet::available($uid);
         if ($amount > $available) throw new HttpError('Insufficient withdrawable balance', 422);
         return DB::insert(
             'INSERT INTO lo_withdrawals (user_id, method, account_number, amount, charge) VALUES (?,?,?,?,?)',
