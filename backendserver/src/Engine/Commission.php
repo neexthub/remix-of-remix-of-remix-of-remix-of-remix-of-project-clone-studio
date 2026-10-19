@@ -43,7 +43,7 @@ final class Commission
             if ($sponsorId !== null && self::isActive($sponsorId)) {
                 self::ledger('REFERRAL', $sponsorId, Plan::REFERRAL, $activationId, $saleId, null, null, 'Direct referral');
             } else {
-                self::pool('REFERRAL_UNPAID', Plan::REFERRAL);
+                self::pool('REFERRAL_UNPAID', Plan::REFERRAL, $activationId, "REF-A$activationId");
             }
 
             // Generation Bonus ৳200 — 10 sponsor generations. An inactive sponsor blocks
@@ -57,12 +57,17 @@ final class Commission
                     self::ledger('GENERATION', $target, (float) $amount, $activationId, $saleId, null, $level, "Generation $level bonus");
                     DB::run('UPDATE lo_sales SET generation_paid = generation_paid + ? WHERE id = ?', [$amount, $saleId]);
                 } else {
-                    self::pool('GENERATION_UNPAID', (float) $amount);
+                    self::pool('GENERATION_UNPAID', (float) $amount, $activationId, "GEN$level-A$activationId");
                 }
             }
 
             // Rank & Reward ৳200 — separate pool, never funded from the matching reserve.
-            self::pool('RANK', Plan::RANK_POOL);
+            self::pool('RANK', Plan::RANK_POOL, $activationId, "RANK-A$activationId");
+
+            // Fixed ৳1,000 allocation per activation (100/200/300/200/200); never borrowed across categories.
+            foreach (Plan::ALLOCATIONS as $cat => $amt) {
+                DB::run('INSERT IGNORE INTO lo_allocations (activation_id, category, amount) VALUES (?,?,?)', [$activationId, $cat, $amt]);
+            }
 
             // Matching: both trees produce bills; each beneficiary gets ONE event / ONE payout.
             $paused = DB::val("SELECT v FROM lo_settings WHERE k = 'matching_paused'") === '1';
@@ -172,13 +177,18 @@ final class Commission
         $selected = max($enrollmentBill, $binaryBill);
         if ($selected <= 0) return;
 
-        $reserveBefore = (float) $sale['matching_reserve'] - (float) $sale['matching_paid'];
+        // Duplicate guard: Sale + Beneficiary may produce at most one matching decision.
+        $decisionKey = "S$saleId:B$beneficiaryId";
+        if (DB::val('SELECT decision_key FROM lo_matching_decisions WHERE decision_key = ? FOR UPDATE', [$decisionKey]) !== null) return;
+
+        $reserveBefore = max(0.0, (float) $sale['matching_reserve'] - (float) $sale['matching_paid']);
         $today = date('Y-m-d');
         DB::run('INSERT IGNORE INTO lo_daily_caps (user_id, cap_date) VALUES (?, ?)', [$beneficiaryId, $today]);
         $dailyBefore = (float) DB::val('SELECT paid FROM lo_daily_caps WHERE user_id = ? AND cap_date = ? FOR UPDATE', [$beneficiaryId, $today]);
-        $capLimit = (float) (DB::val("SELECT v FROM lo_settings WHERE k = 'daily_matching_cap'") ?: 5000);
+        $capSetting = (float) (DB::val("SELECT v FROM lo_settings WHERE k = 'daily_matching_cap'") ?: Plan::DAILY_MATCHING_CAP);
 
-        $payout = round(max(0.0, min($selected, $schedule, $reserveBefore, $capLimit - $dailyBefore)), 6);
+        // FINAL = MIN(selected bill, event amount, remaining reserve, remaining daily cap); cap can never exceed ৳5,000.
+        $payout = Plan::payout($enrollmentBill, $binaryBill, $eventNo, $reserveBefore, $dailyBefore, $capSetting);
         $flushed = $payout <= 0;
 
         foreach (['ENROLLMENT' => $enrollmentBill, 'BINARY' => $binaryBill] as $type => $bill) {
@@ -210,6 +220,9 @@ final class Commission
             DB::run('UPDATE lo_daily_caps SET paid = paid + ? WHERE user_id = ? AND cap_date = ?', [$payout, $beneficiaryId, $today]);
             self::ledger('MATCHING', $beneficiaryId, $payout, $activationId, $saleId, null, $eventNo, "Matching #$eventNo ($selectedType)", $eventCode);
         }
+        // Unpaid part of this event (cap flush / reserve shortfall) stays as company safety buffer.
+        if ($schedule - $payout > 0) self::pool('MATCHING_BUFFER', round($schedule - $payout, 6), $activationId, "BUF-$eventCode");
+        DB::run('INSERT INTO lo_matching_decisions (decision_key, event_code) VALUES (?, ?)', [$decisionKey, $eventCode]);
         Rank::check($beneficiaryId);
     }
 
@@ -226,9 +239,14 @@ final class Commission
         );
     }
 
-    private static function pool(string $pool, float $amount): void
+    /** Pool credit with an audited, idempotent movement row per activation. */
+    private static function pool(string $pool, float $amount, ?int $activationId = null, ?string $code = null): void
     {
-        DB::run('UPDATE lo_pools SET balance = balance + ? WHERE pool = ?', [$amount, $pool]);
+        if ($activationId !== null) {
+            $code ??= "$pool-A$activationId-" . bin2hex(random_bytes(4));
+            if (DB::run('INSERT IGNORE INTO lo_pool_movements (movement_code, activation_id, pool, amount) VALUES (?,?,?,?)', [$code, $activationId, $pool, $amount])->rowCount() === 0) return;
+        }
+        DB::run('INSERT INTO lo_pools (pool, balance) VALUES (?, ?) ON DUPLICATE KEY UPDATE balance = balance + VALUES(balance)', [$pool, $amount]);
     }
 
     private static function code(string $prefix): string
