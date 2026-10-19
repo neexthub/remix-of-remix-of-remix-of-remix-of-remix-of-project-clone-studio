@@ -1,5 +1,6 @@
 # Member panel and external server
-- [ ] Audit and repair attached marketing rules: restore wallet balance, verified activation uniqueness, hard caps and inactive blocking; add source volume, allocation/refund audit, idempotent statements and regression tests.
+- [x] Restore matching decisions and root placement: fresh-database API suite passes 54/54; local authenticated member page shows matching 150 BDT and remaining balance 270 BDT after later activations and withdrawal. Browser requests forwarded to the real local PHP API; external host remains unverified.
+- [ ] Complete financial audit: source-volume provenance, allocation/refund reconciliation and rank-pool reward deductions require the original marketing-plan attachment, which is unavailable in this remix; inactive historical-income reversal requires the user's policy decision.
 - [ ] Production financial release: blocked until historical reconciliation and Finance/Admin approval; do not deploy financial changes automatically.
 - [x] Configure the supplied XAMPP tunnel URL and add missing-database automatic setup; setup and secure path tests pass.
 - [x] Send the approved XAMPP setup update through the signed Master API; all five remote files read back identically, with deployment backups preserved.
