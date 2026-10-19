@@ -72,8 +72,8 @@ final class Commission
             // Matching: both trees produce bills; each beneficiary gets ONE event / ONE payout.
             $paused = DB::val("SELECT v FROM lo_settings WHERE k = 'matching_paused'") === '1';
             $candidates = [];
-            self::collectBinary($userId, $paused, $candidates);
-            self::collectEnrollment($userId, $sponsorId, $paused, $candidates);
+            self::collectBinary($userId, $paused, $candidates, $saleId);
+            self::collectEnrollment($userId, $sponsorId, $paused, $candidates, $saleId);
             foreach ($candidates as $beneficiaryId => $types) {
                 self::matchingEvent($beneficiaryId, $saleId, $activationId, $sponsorId, $types);
             }
@@ -110,13 +110,16 @@ final class Commission
     }
 
     /** Binary tree: new volume walks up the placement chain; one pair per active upline. */
-    private static function collectBinary(int $userId, bool $paused, array &$candidates): void
+    private static function collectBinary(int $userId, bool $paused, array &$candidates, int $saleId): void
     {
         foreach (Placement::binaryUpline($userId) as $step) {
             $up = DB::one('SELECT * FROM lo_tree WHERE user_id = ? FOR UPDATE', [$step['user_id']]);
             if (!$up || !(int) $up['is_active']) continue; // inactive IDs hold/earn no eligible volume
             $col = $step['side'] === 'L' ? 'left_carry' : 'right_carry';
             DB::run("UPDATE lo_tree SET $col = $col + 1 WHERE user_id = ?", [$step['user_id']]);
+            // Provenance: this unit of volume keeps its source sale identity until consumed.
+            $sideVal = $step['side'] === 'L' ? 1 : 2;
+            DB::run('INSERT IGNORE INTO lo_volumes (sale_id, beneficiary_id, tree_type, leg_id) VALUES (?, ?, "BINARY", ?)', [$saleId, (int) $step['user_id'], $sideVal]);
             if ($paused) continue; // volume carries; no new matching while paused
 
             $left = (float) $up['left_carry'] + ($step['side'] === 'L' ? 1 : 0);
@@ -124,12 +127,13 @@ final class Commission
             if (min($left, $right) < 1) continue;
             // Consume exactly one pair for this event — consumed volume is never reused.
             DB::run('UPDATE lo_tree SET left_carry = left_carry - 1, right_carry = right_carry - 1, left_consumed = left_consumed + 1, right_consumed = right_consumed + 1 WHERE user_id = ?', [$step['user_id']]);
+            self::consumeVolumePair((int) $step['user_id'], 'BINARY', $saleId, [1, 2]);
             $candidates[(int) $step['user_id']]['BINARY'] = true;
         }
     }
 
     /** Enrollment tree: pairs the two largest eligible legs; an inactive sponsor blocks propagation. */
-    private static function collectEnrollment(int $userId, ?int $sponsorId, bool $paused, array &$candidates): void
+    private static function collectEnrollment(int $userId, ?int $sponsorId, bool $paused, array &$candidates, int $saleId): void
     {
         $legUser = $userId;
         $cur = $sponsorId;
@@ -142,17 +146,41 @@ final class Commission
                  ON DUPLICATE KEY UPDATE carry = carry + 1',
                 [$cur, $legUser]
             );
+            // Provenance: the leg keeps its source sale identity until its volume is consumed.
+            DB::run('INSERT IGNORE INTO lo_volumes (sale_id, beneficiary_id, tree_type, leg_id) VALUES (?, ?, "ENROLLMENT", ?)', [$saleId, $cur, $legUser]);
             if (!$paused) {
                 $legs = DB::all('SELECT leg_user_id, carry FROM lo_enroll_legs WHERE upline_id = ? AND carry > 0 ORDER BY carry DESC, leg_user_id ASC LIMIT 2 FOR UPDATE', [$cur]);
                 if (count($legs) === 2) {
                     foreach ($legs as $leg) {
                         DB::run('UPDATE lo_enroll_legs SET carry = carry - 1, consumed = consumed + 1 WHERE upline_id = ? AND leg_user_id = ?', [$cur, $leg['leg_user_id']]);
                     }
+                    self::consumeVolumePair($cur, 'ENROLLMENT', $saleId, array_map(fn ($l) => (int) $l['leg_user_id'], $legs));
                     $candidates[$cur]['ENROLLMENT'] = true;
                 }
             }
             $legUser = $cur;
             $cur = $up['sponsor_id'] !== null ? (int) $up['sponsor_id'] : null;
+        }
+    }
+
+    /**
+     * Marks the two consumed volume units as CONSUMED and links them to the matching
+     * decision, so every paid event traces back to its source sales. Legacy carries
+     * without a volume row still pair; only rows that exist are audited.
+     */
+    private static function consumeVolumePair(int $beneficiaryId, string $treeType, int $saleId, array $legIds): void
+    {
+        $consumed = [];
+        foreach ($legIds as $legId) {
+            $v = DB::one('SELECT id FROM lo_volumes WHERE beneficiary_id = ? AND tree_type = ? AND leg_id = ? AND status = "CARRY" ORDER BY id LIMIT 1 FOR UPDATE', [$beneficiaryId, $treeType, $legId]);
+            if ($v === null) continue;
+            DB::run('UPDATE lo_volumes SET status = "CONSUMED" WHERE id = ?', [(int) $v['id']]);
+            $consumed[] = (int) $v['id'];
+            if (count($consumed) === 2) break;
+        }
+        if (count($consumed) === 2) {
+            DB::run('INSERT IGNORE INTO lo_volume_pairs (decision_key, sale_id, beneficiary_id, tree_type, first_volume_id, second_volume_id) VALUES (?,?,?,?,?,?)',
+                ["S$saleId:B$beneficiaryId", $saleId, $beneficiaryId, $treeType, $consumed[0], $consumed[1]]);
         }
     }
 
@@ -247,6 +275,22 @@ final class Commission
             if (DB::run('INSERT IGNORE INTO lo_pool_movements (movement_code, activation_id, pool, amount) VALUES (?,?,?,?)', [$code, $activationId, $pool, $amount]) === 0) return;
         }
         DB::run('INSERT INTO lo_pools (pool, balance) VALUES (?, ?) ON DUPLICATE KEY UPDATE balance = balance + VALUES(balance)', [$pool, $amount]);
+    }
+
+    /**
+     * Spends from a company pool for audited, non-activation items (rank gifts).
+     * Idempotent on the movement code; a pool can never go negative — categories
+     * are never borrowed from each other.
+     */
+    public static function poolSpend(string $pool, float $amount, string $movementCode, string $note): void
+    {
+        DB::tx(function () use ($pool, $amount, $movementCode, $note) {
+            if ($amount <= 0) throw new HttpError('Amount must be positive', 422);
+            $row = DB::one('SELECT balance FROM lo_pools WHERE pool = ? FOR UPDATE', [$pool]);
+            if (!$row || (float) $row['balance'] < $amount) throw new HttpError('Insufficient ' . $pool . ' pool balance', 422);
+            if (DB::run('INSERT IGNORE INTO lo_pool_movements (movement_code, activation_id, pool, amount) VALUES (?, 0, ?, ?)', [$movementCode, $pool, -$amount]) === 0) return; // replay ignored
+            DB::run('UPDATE lo_pools SET balance = balance - ? WHERE pool = ?', [$amount, $pool]);
+        });
     }
 
     private static function code(string $prefix): string
