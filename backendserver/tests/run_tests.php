@@ -55,6 +55,7 @@ function master(string $method, string $path, ?array $body = null, ?string $key 
 
 require __DIR__ . '/../src/bootstrap.php';
 use LifeOS\Engine\Plan;
+use LifeOS\DB;
 
 // Plan constants: 11 events, 150 halving, total ≈ 299.854.
 $total = 0.0;
@@ -67,6 +68,8 @@ check('Plan: event 12 = 0 (hard stop)', Plan::matchingAmount(12) === 0.0);
 $r = api('POST', '/api/member/register', ['phone' => '01700000001', 'pin' => '1234', 'name' => 'Root A', 'accepted_terms' => 1]);
 check('register A', $r['status'] === 200 && isset($r['json']['data']['token']), $r['raw']);
 $tokenA = $r['json']['data']['token'] ?? '';
+$root = DB::one('SELECT t.* FROM lo_tree t JOIN users u ON u.id = t.user_id WHERE u.phone = ?', ['01700000001']);
+check('Root has no self-parent or child pointers', $root !== null && $root['placement_parent_id'] === null && $root['placement_side'] === null && $root['left_child_id'] === null && $root['right_child_id'] === null);
 
 // Wrong PIN rejected
 $r = api('POST', '/api/member/login', ['username' => '01700000001', 'password' => '9999']);
@@ -105,17 +108,18 @@ $D = registerAndActivate('01700000004', $B['referral_code'], $adminToken);
 // ---- Wallet math after 4 activations (wave 1) ----
 // Sale B: A gets REFERRAL 200 + GEN1 50. Sale C: B REFERRAL 200 + GEN1 50, A GEN2 30.
 // Sale D: B REFERRAL 200 + GEN1 50, A GEN2 30.
-// Matching on sale D (binary first): BINARY pair at B ev1 150, at A ev2 75; ENROLLMENT pair at B ev3 37.5.
-// A: 200 + 110 + 75 = 385. B: 400 + 100 + 187.5 = 687.5. C: cashback only.
+// C and D fill B's left/right slots; both remain in A's single B leg.
+// Sale D: B has binary + enrollment bills, but receives ONE selected event of 150.
+// A: 200 + 110 = 310. B: 400 + 100 + 150 = 650. C: cashback only.
 $wa = api('GET', '/api/member/wallet', null, $tokenA)['json']['data'];
 $wb = api('GET', '/api/member/wallet', null, $B['token'])['json']['data'];
 check('A wallet total 310', abs(($wa['withdrawable'] ?? 0) - 310.0) < 0.01, 'got ' . ($wa['withdrawable'] ?? 'null'));
-check('B wallet total 725', abs(($wb['withdrawable'] ?? 0) - 725.0) < 0.01, 'got ' . ($wb['withdrawable'] ?? 'null'));
+check('B wallet total 650 (one selected matching payout)', abs(($wb['withdrawable'] ?? 0) - 650.0) < 0.01, 'got ' . ($wb['withdrawable'] ?? 'null'));
 check('A referral 200', abs(($wa['by_type']['REFERRAL'] ?? 0) - 200.0) < 0.01, 'got ' . ($wa['by_type']['REFERRAL'] ?? 'none'));
 check('B referral 400', abs(($wb['by_type']['REFERRAL'] ?? 0) - 400.0) < 0.01, 'got ' . ($wb['by_type']['REFERRAL'] ?? 'none'));
 check('A generation 110', abs(($wa['by_type']['GENERATION'] ?? 0) - 110.0) < 0.01, 'got ' . ($wa['by_type']['GENERATION'] ?? 'none'));
 check('B generation 100', abs(($wb['by_type']['GENERATION'] ?? 0) - 100.0) < 0.01, 'got ' . ($wb['by_type']['GENERATION'] ?? 'none'));
-check('B matching 225', abs(($wb['by_type']['MATCHING'] ?? 0) - 225.0) < 0.01, 'got ' . ($wb['by_type']['MATCHING'] ?? 'none'));
+check('B matching 150 (not both bills)', abs(($wb['by_type']['MATCHING'] ?? 0) - 150.0) < 0.01, 'got ' . ($wb['by_type']['MATCHING'] ?? 'none'));
 check('A matching 0 (single-leg subtree never matches)', abs(($wa['by_type']['MATCHING'] ?? 0) - 0.0) < 0.01, 'got ' . ($wa['by_type']['MATCHING'] ?? 'none'));
 $wc = api('GET', '/api/member/wallet', null, $C['token'])['json']['data'];
 check('C withdrawable 0, cashback 100 service-only', abs($wc['withdrawable']) < 0.01 && abs($wc['cashback_service_only'] - 100.0) < 0.01, 'got wd=' . $wc['withdrawable'] . ' cb=' . $wc['cashback_service_only']);
@@ -123,22 +127,25 @@ check('C withdrawable 0, cashback 100 service-only', abs($wc['withdrawable']) < 
 // ---- Matching events ----
 $mev = api('GET', '/api/member/matching', null, $B['token'])['json']['data'];
 $paid = array_values(array_filter($mev, fn ($e) => $e['payout_status'] === 'PAID'));
-check('B has 2 paid matching events', count($paid) === 2, 'got ' . count($paid));
+check('B has one paid matching event for the sale', count($paid) === 1, 'got ' . count($paid));
 $ranks = array_values(array_map(fn ($e) => (float) $e['calculated_payout'], $paid));
 sort($ranks);
-check('B events are 150 and 75 (halving, sale counter)', $ranks === [75.0, 150.0], json_encode($ranks));
+check('B first event is 150', $ranks === [150.0], json_encode($ranks));
+check('B calculates both 150 bills but pays 150 once', count($paid) === 1 && (float) $paid[0]['enrollment_bill'] === 150.0 && (float) $paid[0]['binary_bill'] === 150.0 && (float) $paid[0]['actual_payout'] === 150.0, json_encode($ranks));
 $amev = api('GET', '/api/member/matching', null, $tokenA)['json']['data'];
 $aev = array_values(array_filter($amev, fn ($e) => $e['payout_status'] === 'PAID'));
 check('A has no matching events in wave 1 (single-leg subtree)', count($aev) === 0, 'got ' . count($aev));
 $types = array_map(fn ($e) => $e['selected_type'] ?? null, $paid);
 $nums = array_map(fn ($e) => (int) ($e['event_number'] ?? 0), $paid);
 sort($nums);
-check('B events numbered 1,2 on one sale, different bill types', $nums === [1, 2] && count(array_unique($types)) === 2, json_encode([$nums, $types]));
+check('B sale has only event 1 and one selected bill', $nums === [1] && $types === ['ENROLLMENT'], json_encode([$nums, $types]));
+$decisionCount = (int) DB::val('SELECT COUNT(*) FROM lo_matching_decisions WHERE decision_key = ?', ['S' . ($paid[0]['sale_id'] ?? 0) . ':B' . $B['id']]);
+check('B sale records exactly one matching decision', $decisionCount === 1, 'got ' . $decisionCount);
 
 // ---- Rank ----
 $rr = api('GET', '/api/member/rank', null, $B['token'])['json']['data'];
-check('B rank Member at 2 matchings', ($rr['current']['name'] ?? '') === 'Member', json_encode($rr['current'] ?? null));
-check('B lifetime matchings = 2', ($rr['lifetime_matchings'] ?? 0) === 2, 'got ' . ($rr['lifetime_matchings'] ?? 0));
+check('B rank Member at one matching', ($rr['current']['name'] ?? '') === 'Member', json_encode($rr['current'] ?? null));
+check('B lifetime matchings = 1', ($rr['lifetime_matchings'] ?? 0) === 1, 'got ' . ($rr['lifetime_matchings'] ?? 0));
 $rr = api('GET', '/api/member/rank', null, $tokenA)['json']['data'];
 check('A has no rank row yet (never earned a matching)', ($rr['current'] ?? []) === null || $rr['current'] === null, json_encode($rr['current'] ?? null));
 
@@ -192,11 +199,13 @@ check('bad admin token rejected', in_array($r['status'], [401, 403], true), (str
 
 // ---- Idempotent activation confirm ----
 $cntBefore = (int) $pdo->query('SELECT COUNT(*) FROM lo_ledger')->fetchColumn();
+$matchingBefore = (int) $pdo->query('SELECT COUNT(*) FROM lo_matching_events')->fetchColumn();
 $act = api('GET', '/api/member/activations', null, $C['token'])['json']['data'];
 $apiAct = $act[0]['id'] ?? 0;
 $r = api('POST', "/api/admin/activations/$apiAct/confirm", ['status' => 'SUCCESS', 'payment_ref' => 'TRX-replay'], $adminToken);
 $cntAfter = (int) $pdo->query('SELECT COUNT(*) FROM lo_ledger')->fetchColumn();
 check('re-confirm does not double-pay', $cntAfter === $cntBefore, "before=$cntBefore after=$cntAfter");
+check('re-confirm does not create another matching event', (int) $pdo->query('SELECT COUNT(*) FROM lo_matching_events')->fetchColumn() === $matchingBefore);
 
 // ---- Master Worker API ----
 $r = master('GET', '/api/master/ping');
