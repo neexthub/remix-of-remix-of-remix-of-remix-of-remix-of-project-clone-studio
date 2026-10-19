@@ -33,7 +33,7 @@ final class Placement
         if (!$node) throw new HttpError('Tree node missing', 500);
         if ($node['placement_parent_id'] !== null) return; // already placed
 
-        $parentId = self::findSlot($sponsorId);
+        $parentId = self::findSlot($sponsorId, $userId);
         if ($parentId === null) {
             // Very first node in the whole tree — becomes the root.
             DB::run('UPDATE lo_tree SET placement_parent_id = NULL, placement_side = NULL WHERE user_id = ?', [$userId]);
