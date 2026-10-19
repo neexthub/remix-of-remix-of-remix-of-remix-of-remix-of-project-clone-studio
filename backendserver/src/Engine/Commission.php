@@ -179,7 +179,7 @@ final class Commission
 
         // Duplicate guard: Sale + Beneficiary may produce at most one matching decision.
         $decisionKey = "S$saleId:B$beneficiaryId";
-        if (DB::val('SELECT decision_key FROM lo_matching_decisions WHERE decision_key = ? FOR UPDATE', [$decisionKey]) !== null) return;
+        if (DB::one('SELECT decision_key FROM lo_matching_decisions WHERE decision_key = ? FOR UPDATE', [$decisionKey]) !== null) return;
 
         $reserveBefore = max(0.0, (float) $sale['matching_reserve'] - (float) $sale['matching_paid']);
         $today = date('Y-m-d');
