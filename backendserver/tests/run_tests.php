@@ -131,7 +131,8 @@ check('B has one paid matching event for the sale', count($paid) === 1, 'got ' .
 $ranks = array_values(array_map(fn ($e) => (float) $e['calculated_payout'], $paid));
 sort($ranks);
 check('B first event is 150', $ranks === [150.0], json_encode($ranks));
-check('B calculates both 150 bills but pays 150 once', count($paid) === 1 && (float) $paid[0]['enrollment_bill'] === 150.0 && (float) $paid[0]['binary_bill'] === 150.0 && (float) $paid[0]['actual_payout'] === 150.0, json_encode($ranks));
+$billEvent = DB::one('SELECT enrollment_bill, binary_bill, actual_payout FROM lo_matching_events WHERE event_code = ?', [$paid[0]['event_code'] ?? '']);
+check('B calculates both 150 bills but pays 150 once', $billEvent !== null && (float) $billEvent['enrollment_bill'] === 150.0 && (float) $billEvent['binary_bill'] === 150.0 && (float) $billEvent['actual_payout'] === 150.0, json_encode($billEvent));
 $amev = api('GET', '/api/member/matching', null, $tokenA)['json']['data'];
 $aev = array_values(array_filter($amev, fn ($e) => $e['payout_status'] === 'PAID'));
 check('A has no matching events in wave 1 (single-leg subtree)', count($aev) === 0, 'got ' . count($aev));
